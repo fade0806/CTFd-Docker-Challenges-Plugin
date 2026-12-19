@@ -100,8 +100,8 @@
 
 <div class="form-group">
 	<script>
-		var container_image_selected = "{{ challenge.image }}";
-		var container_connection_type_selected = "{{ challenge.container_connection_type }}";
+		var container_image_selected = {{ challenge.image|tojson }};
+		var container_connection_type_selected = {{ challenge.container_connection_type|tojson }};
 	</script>
 	<label>
 		Image<br>
@@ -142,7 +142,7 @@
 		value="{{ challenge.internal_ports or challenge.internal_port }}"
 		oninput="document.getElementById('internal_port_hidden').value = this.value.split(',')[0].trim() || '22'"
 		required>
-	<input type="hidden" name="internal_port" id="internal_port_hidden" value="{{ challenge.internal_port }}">
+	<input type="hidden" name="internal_port" id="internal_port_hidden" value="{{ challenge.internal_port or '' }}">
 </div>
 
 <div class="form-group">
@@ -152,7 +152,7 @@
 			Custom command to run in container (leave empty to use image default)
 		</small>
 	</label>
-	<input type="text" class="form-control" name="command" value="{{ challenge.command }}">
+	<input type="text" class="form-control" name="command" value="{{ challenge.command or '' }}">
 </div>
 
 <!-- Flag Pattern Configuration -->
@@ -173,34 +173,19 @@
 			<em>Note: You don't need to manually add flags in the flag popup!</em>
 		</small>
 	</label>
-	<input type="text" class="form-control" id="flag_pattern" placeholder="CTF{example_flag}" />
+	<input type="text" class="form-control" id="flag_pattern" name="flag_pattern"
+		placeholder="CTF{example_flag}"
+		value="{% if challenge.flag_mode == 'random' and challenge.random_flag_length %}{{ (challenge.flag_prefix or '') ~ '<ran_' ~ challenge.random_flag_length ~ '>' ~ (challenge.flag_suffix or '') }}{% else %}{{ (challenge.flag_prefix or '') ~ (challenge.flag_suffix or '') }}{% endif %}" />
 	<small id="flag_pattern_preview" class="form-text text-info"></small>
 </div>
 
-<script>
-	// Build flag pattern from existing values
-	document.addEventListener('DOMContentLoaded', function () {
-		const mode = "{{ challenge.flag_mode|default('static') }}";
-		const prefix = "{{ challenge.flag_prefix|default('CTF{') }}";
-		const suffix = "{{ challenge.flag_suffix|default('}') }}";
-		const length = "{{ challenge.random_flag_length|default(10)}}";
-
-		let pattern = '';
-		if (mode === 'random' && length > 0) {
-			pattern = prefix + '<ran_' + length + '>' + suffix;
-		} else {
-			pattern = prefix + suffix;
-		}
-
-		document.getElementById('flag_pattern').value = pattern;
-	});
-</script>
-
-<!-- Hidden fields (auto-filled by JavaScript) -->
-<input type="hidden" id="flag_mode" name="flag_mode" value="{{ challenge.flag_mode|default('static') }}" />
-<input type="hidden" id="flag_prefix" name="flag_prefix" value="{{ challenge.flag_prefix|default('CTF{') }}" />
-<input type="hidden" id="flag_suffix" name="flag_suffix" value="{{ challenge.flag_suffix|default('}') }}" />
+<!-- Hidden fields. flag_pattern above is what the server trusts. These stay
+     in sync for older clients. Empty suffix must stay empty: the column
+     default used to be "}" and Jinja rendered a NULL suffix as the text None. -->
+<input type="hidden" id="flag_mode" name="flag_mode" value="{{ challenge.flag_mode or 'static' }}" />
+<input type="hidden" id="flag_prefix" name="flag_prefix" value="{{ challenge.flag_prefix or '' }}" />
+<input type="hidden" id="flag_suffix" name="flag_suffix" value="{{ challenge.flag_suffix or '' }}" />
 <input type="hidden" id="random_flag_length" name="random_flag_length"
-	value="{{ challenge.random_flag_length|default(0) }}" />
+	value="{{ challenge.random_flag_length or 0 }}" />
 
 {% endblock %}

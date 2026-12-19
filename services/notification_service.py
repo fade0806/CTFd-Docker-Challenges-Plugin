@@ -52,6 +52,12 @@ class NotificationService:
     def _send_raw(self, url, title, message, color, fields=None):
         if not url:
             return False
+        # Never POST to an arbitrary URL. The test endpoint and the settings
+        # form both accept an admin-supplied address; without this check that
+        # is a server-side request to cloud metadata or an internal service.
+        if not self._valid_webhook(url):
+            logger.warning("Refusing webhook URL that is not a Discord webhook")
+            return False
         payload = {
             "embeds": [{
                 "title": str(title)[:256],
@@ -86,8 +92,8 @@ class NotificationService:
             {"name": "Action taken", "value": "Accounts banned" if banned else "Logged only",
              "inline": False},
         ]
-        if flag:
-            fields.insert(3, {"name": "Flag", "value": f"||`{str(flag)[:80]}`||", "inline": False})
+        # Do not put the flag itself in Discord. The webhook is a third party,
+        # and a leaked message is a leaked solve.
 
         return self.send_alert(
             title="🚨 Flag sharing detected",

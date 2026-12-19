@@ -2,6 +2,7 @@
 Docker Service - Manage Docker containers
 """
 import logging
+import time
 from typing import Optional, Dict, Any, List
 
 import docker
@@ -72,6 +73,16 @@ class DockerService:
         except Exception:
             return False
 
+    def ensure_connected(self) -> bool:
+        """
+        Ping, and reconnect once if the client was never created or the daemon
+        has gone away. A failed connect at process start used to stick forever,
+        so every later Fetch Instance failed with "Docker is not connected".
+        """
+        if self.is_connected():
+            return True
+        return self.reconnect()
+
     # ------------------------------------------------------------------
     # Images
     # ------------------------------------------------------------------
@@ -99,7 +110,7 @@ class DockerService:
         make "Fetch Instance" hang for minutes. Pulling explicitly lets us use a
         long dedicated timeout and produce a useful error message instead.
         """
-        if not self.is_connected():
+        if not self.ensure_connected():
             raise Exception("Docker is not connected")
 
         if self.image_exists(image):
@@ -146,7 +157,7 @@ class DockerService:
                 'port': int
             }
         """
-        if not self.is_connected():
+        if not self.ensure_connected():
             raise Exception("Docker is not connected")
 
         try:
@@ -200,12 +211,21 @@ class DockerService:
                 pids_limit=pids_limit,
                 labels=container_labels,
                 network=network_arg,
-                # Security options
-                cap_drop=['ALL'],  # Drop all capabilities
-                cap_add=['CHOWN', 'SETUID', 'SETGID'],  # Add back minimal caps
+                # Drop everything, then add back only what typical challenge
+                # images need to start (nginx, sshd, a small web app).
+                # Deliberately NOT added: SYS_ADMIN, NET_ADMIN, NET_RAW,
+                # SYS_PTRACE, SYS_MODULE.
+                cap_drop=['ALL'],
+                cap_add=[
+                    'CHOWN', 'DAC_OVERRIDE', 'FOWNER',
+                    'SETUID', 'SETGID', 'SETPCAP',
+                    'KILL', 'NET_BIND_SERVICE', 'AUDIT_WRITE',
+                ],
                 security_opt=['no-new-privileges'],
                 **extra_host_config,
             )
+
+            self._ensure_running(container)
 
             logger.info(f"Created container {container.id[:12]} from image {image}")
 
@@ -224,6 +244,48 @@ class DockerService:
         except Exception as e:
             logger.error(f"Unexpected error creating container: {e}")
             raise
+
+    def _ensure_running(self, container):
+        """
+        Fail the spawn if the entrypoint already exited.
+
+        auto_remove deletes that container before the player can see it, and
+        the instance row used to stay "running" against a port nothing was
+        listening on. A short wait distinguishes "still starting" from "died".
+        """
+        deadline = time.time() + 5.0
+        status = None
+        while time.time() < deadline:
+            try:
+                container.reload()
+                status = container.status
+            except docker.errors.NotFound:
+                raise Exception(
+                    "Container exited immediately and was removed. "
+                    "The image command failed under the plugin's capability "
+                    "limits, or the entrypoint returned. Check the image and "
+                    "the Docker command."
+                )
+            if status == 'running':
+                return
+            if status in ('exited', 'dead'):
+                break
+            time.sleep(0.2)
+
+        logs = ''
+        try:
+            logs = container.logs(tail=40).decode('utf-8', errors='ignore')[:600]
+        except Exception:  # noqa: BLE001
+            logs = ''
+        try:
+            container.remove(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        detail = f" Logs: {logs}" if logs else ""
+        raise Exception(
+            f"Container exited immediately (status={status or 'unknown'})."
+            f"{detail}"
+        )
 
     def get_container(self, container_id: str):
         """Return a container object or None when it no longer exists."""
@@ -409,7 +471,7 @@ class DockerService:
         Returns:
             True if created or already exists, False on error
         """
-        if not self.is_connected():
+        if not self.ensure_connected():
             return False
 
         try:

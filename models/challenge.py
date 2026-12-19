@@ -58,8 +58,8 @@ class ContainerChallenge(Challenges):
         db.String(20),
         default="random"
     )  # "random" or "static"
-    flag_prefix = db.Column(db.String(50), default="CTF{")
-    flag_suffix = db.Column(db.String(50), default="}")
+    flag_prefix = db.Column(db.String(512), default="CTF{")
+    flag_suffix = db.Column(db.String(512), default="}")
     random_flag_length = db.Column(db.Integer, default=16)
 
     # Dynamic scoring (like CTFd dynamic challenges).

@@ -35,7 +35,7 @@ Each container gets the following.
 | Control | Setting | Blocks |
 | --- | --- | --- |
 | Capabilities dropped | `cap_drop: ALL` | Most privileged operations |
-| Selected capabilities added back | `CHOWN`, `SETUID`, `SETGID` | Needed by many images at startup |
+| Selected capabilities added back | `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `SETPCAP`, `KILL`, `NET_BIND_SERVICE`, `AUDIT_WRITE` | Enough for nginx, sshd and small web images to start. `SYS_ADMIN`, `NET_ADMIN`, `NET_RAW`, `SYS_PTRACE` and `SYS_MODULE` stay dropped |
 | Privilege escalation | `no-new-privileges` | A setuid binary raising privileges |
 | Process limit | `pids_limit` | Fork bombs |
 | Memory limit | `mem_limit` | Memory exhaustion |

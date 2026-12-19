@@ -138,7 +138,7 @@ Memory, CPU, and the process limit are global settings that apply to every conta
 
 Each container also gets:
 
-- All Linux capabilities dropped, with `CHOWN`, `SETUID`, and `SETGID` added back because many images need them at startup.
+- All Linux capabilities dropped, then `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `SETPCAP`, `KILL`, `NET_BIND_SERVICE` and `AUDIT_WRITE` added back so nginx and sshd can start. `SYS_ADMIN`, `NET_ADMIN`, `NET_RAW`, `SYS_PTRACE` and `SYS_MODULE` stay dropped.
 - `no-new-privileges` set, so a setuid binary inside the container cannot raise its privileges.
 - A PID limit that blocks fork bombs.
 

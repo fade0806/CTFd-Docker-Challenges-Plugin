@@ -80,12 +80,14 @@
 
 		const randomMatch = pattern.match(/<ran_(\d+)>/);
 		if (randomMatch) {
-			const length = parseInt(randomMatch[1]);
+			const length = parseInt(randomMatch[1], 10);
 			const parts = pattern.split(randomMatch[0]);
+			// Do not invent braces. An empty side used to become "CTF{" / "}",
+			// so flag_<ran_8> was stored as flag_xxxxxxxx}.
 			return {
 				mode: 'random',
-				prefix: parts[0] || 'CTF{',
-				suffix: parts[1] || '}',
+				prefix: parts[0] || '',
+				suffix: parts[1] || '',
 				length: length
 			};
 		}
@@ -122,7 +124,9 @@
 			flag_mode: flag.mode,
 			flag_prefix: flag.prefix,
 			flag_suffix: flag.suffix,
-			random_flag_length: flag.length
+			random_flag_length: flag.length,
+			// Server-side parser overwrites the split fields from this.
+			flag_pattern: data.flag_pattern || ''
 		};
 
 		// Scoring
@@ -212,19 +216,26 @@
 
 			// Show results
 			progressDiv.style.display = 'none';
-			let html = `<div class="alert alert-success">
-			<strong>Success!</strong> Created ${created} of ${rows.length} challenge(s).
-		</div>`;
-
+			resultDiv.textContent = '';
+			const ok = document.createElement('div');
+			ok.className = 'alert alert-success';
+			ok.textContent = 'Created ' + created + ' of ' + rows.length + ' challenge(s).';
+			resultDiv.appendChild(ok);
 			if (errors.length > 0) {
-				html += '<div class="alert alert-warning"><strong>Errors:</strong><ul>';
-				errors.forEach(err => {
-					html += `<li>${err}</li>`;
+				const warn = document.createElement('div');
+				warn.className = 'alert alert-warning';
+				const title = document.createElement('strong');
+				title.textContent = 'Errors:';
+				const list = document.createElement('ul');
+				errors.forEach(function (err) {
+					const item = document.createElement('li');
+					item.textContent = err;
+					list.appendChild(item);
 				});
-				html += '</ul></div>';
+				warn.appendChild(title);
+				warn.appendChild(list);
+				resultDiv.appendChild(warn);
 			}
-
-			resultDiv.innerHTML = html;
 
 			// Redirect after 3 seconds if all successful
 			if (errors.length === 0) {
@@ -235,9 +246,11 @@
 
 		} catch (error) {
 			progressDiv.style.display = 'none';
-			resultDiv.innerHTML = `<div class="alert alert-danger">
-			<strong>Error:</strong> ${error.message}
-		</div>`;
+			resultDiv.textContent = '';
+			const fail = document.createElement('div');
+			fail.className = 'alert alert-danger';
+			fail.textContent = error && error.message ? error.message : 'Import failed';
+			resultDiv.appendChild(fail);
 		} finally {
 			importBtn.disabled = false;
 			importBtn.innerHTML = '<i class="fas fa-upload"></i> Import Challenges';

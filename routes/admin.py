@@ -707,6 +707,28 @@ def _validate_hostname(key, value):
     return value
 
 
+def _validate_webhook(key, value):
+    """Only real Discord webhook URLs. Anything else is an SSRF sink."""
+    value = str(value or '').strip()
+    if not value:
+        return ''
+    allowed = (
+        'https://discord.com/api/webhooks/',
+        'https://discordapp.com/api/webhooks/',
+        'https://canary.discord.com/api/webhooks/',
+    )
+    if not value.startswith(allowed) or any(c in value for c in ('\n', '\r', ' ')):
+        raise ValueError(f"{key} must be an https://discord.com/api/webhooks/ URL")
+    return value
+
+
+def _validate_memory(key, value):
+    value = str(value or '').strip()
+    if not re.match(r'^\d+(\.\d+)?([kmgt]i?b?)?$', value, re.IGNORECASE):
+        raise ValueError(f"{key} must look like 512m or 1g")
+    return value
+
+
 CONFIG_VALIDATORS = {
     'port_range_start': lambda k, v: _validate_int(k, v, 1, 65535),
     'port_range_end': lambda k, v: _validate_int(k, v, 1, 65535),
@@ -728,11 +750,11 @@ CONFIG_VALIDATORS = {
     'ssh_hostname': _validate_hostname,
     'docker_socket': lambda k, v: str(v).strip(),
     'docker_type': lambda k, v: str(v).strip() if str(v).strip() in ('local', 'ssh') else 'local',
-    'max_memory': lambda k, v: str(v).strip(),
+    'max_memory': _validate_memory,
     'isolated_network': lambda k, v: str(v).strip(),
     'subdomain_network': lambda k, v: str(v).strip(),
     'subdomain_entrypoint': lambda k, v: str(v).strip(),
-    'container_discord_webhook_url': lambda k, v: str(v).strip(),
+    'container_discord_webhook_url': _validate_webhook,
 }
 
 
@@ -781,7 +803,9 @@ def update_config():
         for key, value in applied.items():
             ContainerConfig.set(key, value)
 
-        # Reconnect Docker according to the connection type
+        # Reconnect Docker according to the connection type. A non-SSH save
+        # used to force unix://var/run/docker.sock and ignore the socket field,
+        # so a tcp:// daemon stopped accepting new containers after any save.
         if docker_service is None:
             errors.append("Docker service is not initialised; restart CTFd after fixing the connection")
         elif docker_type == 'ssh':
@@ -793,9 +817,20 @@ def update_config():
             except ValueError as e:
                 errors.append(str(e))
         else:
-            docker_socket = 'unix://var/run/docker.sock'
-            ContainerConfig.set('docker_socket', docker_socket)
-            docker_service.reconnect(docker_socket)
+            docker_socket = str(
+                applied.get('docker_socket')
+                or data.get('docker_socket')
+                or ContainerConfig.get('docker_socket')
+                or 'unix://var/run/docker.sock'
+            ).strip() or 'unix://var/run/docker.sock'
+            if not docker_socket.startswith(('unix://', 'tcp://', 'http://', 'https://', 'ssh://')):
+                errors.append(
+                    "docker_socket must start with unix://, tcp://, http://, https:// or ssh://"
+                )
+            else:
+                ContainerConfig.set('docker_socket', docker_socket)
+                if not docker_service.reconnect(docker_socket):
+                    errors.append("Could not connect to Docker; check the socket URL")
 
         return jsonify({'success': not any('Could not' in e for e in errors), 'errors': errors})
     except Exception as e:  # noqa: BLE001
@@ -998,6 +1033,11 @@ def test_notification():
         data = request.get_json(silent=True) or {}
         kind = data.get('type', 'connection')
         url = (data.get('url') or '').strip() or None
+        if url:
+            try:
+                url = _validate_webhook('url', url)
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 400
 
         handlers = {
             'connection': notification_service.send_test,
@@ -1204,20 +1244,20 @@ def import_challenges():
                 continue
             row_data = _row_to_dict(headers, row)
             try:
-                challenge = _build_challenge_from_row(row_data, f"Row {row_idx}", errors)
-                db.session.add(challenge)
-                db.session.flush()
-                Flags.query.filter_by(challenge_id=challenge.id).delete()
-                db.session.add(Flags(
-                    challenge_id=challenge.id,
-                    type='static',
-                    content='[Container flag - auto-generated per instance]',
-                    data='',
-                ))
+                with db.session.begin_nested():
+                    challenge = _build_challenge_from_row(row_data, f"Row {row_idx}", errors)
+                    db.session.add(challenge)
+                    db.session.flush()
+                    Flags.query.filter_by(challenge_id=challenge.id).delete()
+                    db.session.add(Flags(
+                        challenge_id=challenge.id,
+                        type='static',
+                        content='[Container flag - auto-generated per instance]',
+                        data='',
+                    ))
                 created += 1
             except Exception as e:  # noqa: BLE001
                 errors.append(f"Row {row_idx}: {e}")
-                db.session.rollback()
                 continue
 
         db.session.commit()

@@ -7,6 +7,33 @@ description: "What changed in each release and what to check when upgrading."
 
 Notable changes to this plugin, grouped by the problem each one solved. This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.0]
+
+Fixes for flags that grew an extra `}` (or the literal text `None`), and for containers that never stayed up.
+
+### Fixed
+
+- Updating a challenge no longer keeps a stale `}` on `flag_suffix`. The flag pattern is the source of truth, and an empty suffix is stored as empty instead of being skipped. Static flags were coming out as `CTF{flag}}`.
+- The update form no longer prints a NULL suffix or command as the word `None`. Saving that form used to set the Docker command to `None`, so the next container exited immediately.
+- The CSV import page no longer inserts `CTF{` / `}` when one side of `<ran_N>` is empty, and import errors are written as text rather than HTML.
+- A pattern with two `<ran_N>` tokens is rejected instead of leaving the second token in the flag.
+- `flag_prefix` and `flag_suffix` are 512 characters. Existing MySQL/Postgres installs are widened on plugin load. They used to be 50, which truncated the flag.
+- Saving settings no longer forces the Docker URL back to `unix://var/run/docker.sock`. A custom `tcp://` socket survives a save, and a failed reconnect is reported.
+- If Docker was down when CTFd started, the next spawn retries the connection instead of failing until restart.
+- **Bind challenge ports to** is actually passed to Docker. It was stored and then ignored, so ports were always published on `0.0.0.0`.
+- A container that exits immediately is reported as an error, with its logs, instead of being marked running. Failed attempts release the ports they locked.
+- An expired or stuck `provisioning` row no longer blocks a new container. A running row whose container has already exited is replaced.
+- Creating the challenge network is required. A silent failure used to be followed by five identical "network not found" errors.
+- `{FLAG}` inside a Docker command is shell-quoted.
+
+### Security
+
+- Discord webhook delivery and the test button only accept `https://discord.com/api/webhooks/` (and the discordapp/canary equivalents). An arbitrary URL was a server-side request.
+- Flag-reuse alerts no longer include the flag text.
+- Challenge image and connection type are inserted into the update page with JSON encoding, not raw string interpolation.
+- Capability set is still `cap_drop: ALL`, with only the caps nginx and sshd need to start added back. `SYS_ADMIN`, `NET_ADMIN`, `NET_RAW`, `SYS_PTRACE` and `SYS_MODULE` stay off.
+- A bad row in a CSV import rolls back only that row. It used to roll back every challenge created earlier in the same import while still reporting them as created.
+
 ## [2.1.0]
 
 A review pass over the whole plugin. Most of this release fixes things that were broken or unsafe, plus a new admin console and an audit trail viewer.

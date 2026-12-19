@@ -57,18 +57,24 @@ function parseFlagPattern() {
     }
 }
 
-// Add event listener for flag pattern input
-document.addEventListener('DOMContentLoaded', function() {
+function bindFlagPattern() {
     const flagPatternInput = document.getElementById('flag_pattern');
-    if (flagPatternInput) {
-        flagPatternInput.addEventListener('input', parseFlagPattern);
-        // Parse initial value after it's been set
-        setTimeout(parseFlagPattern, 100);
-    }
-});
+    if (!flagPatternInput || flagPatternInput.dataset.bound === '1') return;
+    flagPatternInput.dataset.bound = '1';
+    flagPatternInput.addEventListener('input', parseFlagPattern);
+    parseFlagPattern();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindFlagPattern);
+} else {
+    // CTFd injects this file after DOMContentLoaded on some themes.
+    bindFlagPattern();
+}
 
 // Toggle between standard and dynamic scoring
-document.getElementById('scoring_type').addEventListener('change', function() {
+var scoringTypeSelect = document.getElementById('scoring_type');
+if (scoringTypeSelect) scoringTypeSelect.addEventListener('change', function() {
     const scoringType = this.value;
     const standardSection = document.getElementById('standard-scoring');
     const dynamicSection = document.getElementById('dynamic-scoring');

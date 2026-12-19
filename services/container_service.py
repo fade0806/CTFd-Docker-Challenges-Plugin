@@ -4,6 +4,7 @@ Container Service - Business logic for container lifecycle
 import logging
 import random
 import re
+import shlex
 import time
 import uuid as uuid_module
 from datetime import datetime, timedelta
@@ -26,6 +27,10 @@ CLEANUP_BATCH_SIZE = 100
 
 #: How long stopped/errored/solved records are kept for the audit trail.
 DEFAULT_AUDIT_RETENTION_DAYS = 7
+
+
+#: A provisioning row with no container id older than this is abandoned.
+STUCK_PROVISION_SECONDS = 90
 
 
 class ContainerService:
@@ -52,6 +57,34 @@ class ContainerService:
         ).filter(
             ContainerInstance.status.in_(['pending', 'provisioning', 'running'])
         ).order_by(ContainerInstance.created_at.desc()).first()
+
+    def should_reuse(self, instance) -> bool:
+        """
+        True when the player should be handed this instance instead of a new one.
+
+        Expired rows, and provisioning rows that never got a container, must not
+        block a new spawn. A "running" row whose container has already exited
+        is replaced too, otherwise Fetch Instance keeps returning a dead port.
+        """
+        if instance is None:
+            return False
+        if instance.is_expired():
+            return False
+        if instance.status in ('pending', 'provisioning') and not instance.container_id:
+            created = instance.created_at or datetime.utcnow()
+            age = (datetime.utcnow() - created).total_seconds()
+            if age > STUCK_PROVISION_SECONDS:
+                return False
+        if (
+            instance.status == 'running'
+            and instance.container_id
+            and self.docker
+            and self.docker.is_connected()
+        ):
+            status = self.docker.get_container_status(instance.container_id)
+            if status in (None, 'exited', 'dead', 'removing'):
+                return False
+        return instance.status in ('pending', 'provisioning', 'running')
 
     def _generate_unique_flag(self, challenge, account_id):
         """Generate a flag that is not already stored, retrying on collision."""
@@ -97,14 +130,14 @@ class ContainerService:
         # Already running (or being provisioned)?
         existing = self.get_active_instance(challenge_id, account_id)
         if existing:
-            if not existing.is_expired() or existing.status in ('pending', 'provisioning'):
+            if self.should_reuse(existing):
                 logger.info(
                     "Account %s already has instance %s for challenge %s",
                     account_id, existing.uuid, challenge_id,
                 )
                 return existing
-            logger.info(f"Replacing expired instance {existing.uuid}")
-            self.stop_instance(existing, user_id, reason='expired')
+            logger.info(f"Replacing unusable instance {existing.uuid} ({existing.status})")
+            self.stop_instance(existing, user_id, reason='replaced')
 
         expires_at = datetime.utcnow() + timedelta(minutes=challenge.get_timeout_minutes())
         flag_plaintext = self._generate_unique_flag(challenge, account_id)
@@ -218,23 +251,32 @@ class ContainerService:
         # for subdomain routing (Traefik has to reach the containers).
         if subdomain_enabled:
             target_network = subdomain_network
-            self.docker.create_network(name=subdomain_network, internal=False)
+            if not self.docker.create_network(name=subdomain_network, internal=False):
+                raise Exception(f"Could not create Docker network '{subdomain_network}'")
         else:
             target_network = ContainerConfig.get('isolated_network', 'ctfd-isolated')
-            self.docker.create_network(
+            if not self.docker.create_network(
                 name=target_network,
                 internal=False,  # must allow outbound internet for most challenges
                 driver='bridge',
                 options={'com.docker.network.bridge.enable_icc': 'false'}
-            )
+            ):
+                raise Exception(f"Could not create Docker network '{target_network}'")
 
         # Make sure the image exists before we start burning retries on it.
         self.docker.pull_image(challenge.image)
 
         container_name = self._container_name(challenge, instance.account_id)
-        command = challenge.command or None
+        command = (challenge.command or '').strip() or None
+        # The literal "None" is the update-form bug (Jinja printed None).
+        if command == 'None':
+            command = None
         if command and '{FLAG}' in command:
-            command = command.replace('{FLAG}', flag)
+            # Quote so a static flag with spaces or shell metacharacters cannot
+            # break the argv or inject extra arguments when Docker splits it.
+            command = command.replace('{FLAG}', shlex.quote(flag))
+
+        bind_ip = (ContainerConfig.get('port_bind_ip', '') or '').strip() or None
 
         labels = {
             'ctfd.instance_uuid': instance.uuid,
@@ -289,11 +331,12 @@ class ContainerService:
                     environment={'FLAG': flag},
                     memory_limit=challenge.get_memory_limit(),
                     cpu_limit=challenge.get_cpu_limit(),
-                    pids_limit=challenge.pids_limit,
+                    pids_limit=int(challenge.pids_limit or 100),
                     name=container_name,
                     labels=labels,
                     network=target_network,
                     use_traefik=subdomain_enabled,
+                    bind_ip=bind_ip,
                 )
 
                 instance.container_id = result['container_id']
@@ -361,8 +404,14 @@ class ContainerService:
                 self._remove_named_container(container_name, instance.container_id)
                 instance.container_id = None
 
-                # Give the ports back and let the next attempt pick new ones:
-                # the usual failure here is "port is already allocated".
+                # Ports were locked in this attempt but are not on the instance
+                # until success. Releasing only instance.connection_ports used
+                # to leak every failed attempt until the Redis TTL.
+                if ports_map:
+                    try:
+                        self.port_manager.release_ports(ports_map.values())
+                    except Exception:  # noqa: BLE001
+                        pass
                 self._release_instance_ports(instance)
 
                 if attempt < max_retries - 1:

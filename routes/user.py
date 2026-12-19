@@ -117,7 +117,12 @@ def request_container():
             return jsonify({'error': 'Challenge is not available'}), 403
 
         existing = container_service.get_active_instance(challenge_id, account_id)
-        if existing and (not existing.is_expired() or existing.status in ('pending', 'provisioning')):
+        if existing and not container_service.should_reuse(existing):
+            # Stop it before the concurrency count, or a stuck provisioning
+            # row keeps the account at the cap and no new container starts.
+            container_service.stop_instance(existing, user.id, reason='replaced')
+            existing = None
+        if existing:
             return jsonify(dict(_serialize_instance(existing, challenge), status='existing',
                                 instance_status=existing.status))
 
@@ -161,7 +166,7 @@ def get_container_info(challenge_id):
             return jsonify({'error': 'Challenge not found'}), 404
 
         instance = container_service.get_active_instance(challenge_id, account_id)
-        if not instance or instance.is_expired():
+        if not instance or not container_service.should_reuse(instance):
             return jsonify({'status': 'not_found'})
 
         payload = _serialize_instance(instance, challenge)

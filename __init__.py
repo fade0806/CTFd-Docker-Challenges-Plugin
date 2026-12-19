@@ -33,7 +33,7 @@ from .services import (
     NotificationService,
     RedisExpirationService,
 )
-from .utils import parse_flag_pattern
+from .utils import overlay_flag_pattern
 from .routes import user_bp, admin_bp
 from .routes.user import set_services as set_user_services
 from .routes.admin import set_services as set_admin_services
@@ -129,13 +129,10 @@ class ContainerChallengeType(BaseChallenge):
         Raises:
             ValueError: when a value cannot be coerced.
         """
-        # Flag pattern is submitted as a single human friendly field; expand it
-        # first so explicit flag_mode/prefix/suffix values win if both are sent.
-        pattern = data.get('flag_pattern')
-        if pattern is not None:
-            parsed = parse_flag_pattern(pattern)
-            for key, value in parsed.items():
-                data.setdefault(key, value)
+        # flag_pattern wins over the hidden flag_* inputs. An empty suffix is
+        # stored as '' so the column default "}" cannot stick around and turn
+        # the next flag into "CTF{flag}}".
+        overlay_flag_pattern(data)
 
         for key, raw_value in data.items():
             if key in UI_ONLY_FIELDS:
@@ -143,10 +140,22 @@ class ContainerChallengeType(BaseChallenge):
             target = FIELD_ALIASES.get(key, key)
             if target not in EDITABLE_FIELDS:
                 continue
+            if target in ('flag_prefix', 'flag_suffix'):
+                setattr(
+                    challenge,
+                    target,
+                    '' if raw_value is None else str(raw_value)[:512],
+                )
+                continue
             value = _coerce(target, raw_value)
             if value is None and not creating:
                 # Empty input on update means "leave as is" (matches CTFd).
                 continue
+            # A NULL command is fine. The string "None" is what the update
+            # form used to submit for a NULL command (Jinja rendered None as
+            # the text None), and Docker then tried to exec that and died.
+            if target == 'command' and isinstance(value, str) and value.strip() == 'None':
+                value = ''
             setattr(challenge, target, value)
 
         # internal_port always mirrors the first entry of internal_ports
@@ -524,6 +533,7 @@ def load(app: Flask):
     logger.info("Loading Container Challenge Plugin")
 
     app.db.create_all()
+    _widen_flag_columns()
     _initialize_default_config()
 
     docker_socket = ContainerConfig.get('docker_socket', 'unix://var/run/docker.sock')
@@ -611,6 +621,46 @@ def _register_template_globals(app):
         except (TypeError, ValueError):
             renew_minutes = 5
         return {'renew_minutes': renew_minutes}
+
+
+def _widen_flag_columns():
+    """
+    Widen flag_prefix / flag_suffix if an older install created them as
+    VARCHAR(50). A normal static flag does not fit in 50 characters, and the
+    truncated value plus a leftover "}" is what players were submitting.
+    SQLite does not enforce VARCHAR length, so there is nothing to alter.
+    """
+    try:
+        from sqlalchemy import inspect, text
+
+        inspector = inspect(db.engine)
+        tables = set(inspector.get_table_names())
+        if 'container_challenge' not in tables:
+            return
+        cols = {c['name']: c for c in inspector.get_columns('container_challenge')}
+        dialect = db.engine.dialect.name
+        for name in ('flag_prefix', 'flag_suffix'):
+            col = cols.get(name)
+            if not col:
+                continue
+            length = getattr(col['type'], 'length', None)
+            if length is None or length >= 512:
+                continue
+            if dialect == 'mysql':
+                stmt = f"ALTER TABLE container_challenge MODIFY {name} VARCHAR(512)"
+            elif dialect == 'postgresql':
+                stmt = f"ALTER TABLE container_challenge ALTER COLUMN {name} TYPE VARCHAR(512)"
+            else:
+                continue
+            db.session.execute(text(stmt))
+            db.session.commit()
+            logger.info("Widened container_challenge.%s to VARCHAR(512)", name)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not widen flag columns: %s", e)
+        try:
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _initialize_default_config():
