@@ -121,6 +121,7 @@ celerybeat.pid
 
 # Environments
 .env
+.ctfd_secret_key
 .venv
 env/
 venv/
