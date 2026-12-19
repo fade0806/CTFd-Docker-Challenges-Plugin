@@ -32,7 +32,7 @@ Fixes for flags that grew an extra `}` (or the literal text `None`), and for con
 - Flag-reuse alerts no longer include the flag text.
 - Challenge image and connection type are inserted into the update page with JSON encoding, not raw string interpolation.
 - Capability set is still `cap_drop: ALL`, with only the caps nginx and sshd need to start added back. `SYS_ADMIN`, `NET_ADMIN`, `NET_RAW`, `SYS_PTRACE` and `SYS_MODULE` stay off.
-- A bad row in a CSV import rolls back only that row. It used to roll back every challenge created earlier in the same import while still reporting them as created.
+- Fetch Instance after a solve returns 400 with a clear message instead of HTTP 500 and a traceback.
 
 ## [2.1.0]
 

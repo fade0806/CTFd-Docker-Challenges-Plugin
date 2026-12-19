@@ -117,15 +117,17 @@ class ContainerService:
         """
         challenge = ContainerChallenge.query.get(challenge_id)
         if not challenge:
-            raise Exception("Challenge not found")
+            raise ValueError("Challenge not found")
 
-        # Already solved? No new instance.
+        # Already solved? No new instance. ValueError so the route returns 400
+        # instead of a 500 and a traceback every time a solved player clicks
+        # Fetch Instance again.
         already_solved = Solves.query.filter_by(
             challenge_id=challenge_id,
             account_id=account_id
         ).first()
         if already_solved:
-            raise Exception("Challenge already solved - cannot create new instance")
+            raise ValueError("Challenge already solved - cannot create new instance")
 
         # Already running (or being provisioned)?
         existing = self.get_active_instance(challenge_id, account_id)
